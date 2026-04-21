@@ -57,6 +57,13 @@ const authRoutes = require('./src/routes/auth.routes');
 app.use('/api/auth', authRoutes);
 app.use('/api/entrevistas', entrevistaRoutes);
 
+app.get('/health', (req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    service: 'ipisa-entrevista-backend',
+  });
+});
+
 app.get('/', (req, res) => {
   res.json({
     mensaje: 'API de Entrevistas FENI - IPISA',

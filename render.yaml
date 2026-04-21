@@ -3,6 +3,24 @@ services:
     name: ipisa-entrevista-backend
     env: node
     plan: free
-    buildCommand: npm install && npx prisma generate
+    buildCommand: npm ci && npx prisma generate
     startCommand: npm start
+    healthCheckPath: /health
     autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 20.18.0
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 8h
+      - key: FRONTEND_URL
+        sync: false
+      - key: FRONTEND_URLS
+        sync: false
+      - key: FRONTEND_LOGIN_PATH
+        value: /login
+      - key: ALLOW_VERCEL_PREVIEWS
+        value: "true"
