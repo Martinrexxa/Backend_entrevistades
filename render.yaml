@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: ipisa-entrevista-backend
+    env: node
+    plan: free
+    buildCommand: npm install && npx prisma generate
+    startCommand: npm start
+    autoDeploy: true
