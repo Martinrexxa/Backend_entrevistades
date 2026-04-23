@@ -6,8 +6,20 @@ const ESTADOS_FORMULARIO = {
   FINALIZADO: 'FINALIZADO',
 };
 
+const UUID_V4_COMPATIBLE_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[089ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function normalizarEstadoFormulario(estado) {
   return estado || ESTADOS_FORMULARIO.EN_PROCESO;
+}
+
+function assertEntrevistaIdValido(id) {
+  const normalizedId = String(id ?? '').trim();
+
+  if (!UUID_V4_COMPATIBLE_REGEX.test(normalizedId)) {
+    throw new Error('ID de entrevista invalido.');
+  }
+
+  return normalizedId;
 }
 
 function buildWorkflowState(entrevista) {
@@ -127,7 +139,7 @@ function buildUiMeta(modeState) {
 }
 
 async function buildSavedSuccessResponse(entrevistaId, options = {}) {
-  const data = await exports.getById(entrevistaId, 'editar');
+  const data = await exports.getById(entrevistaId, 'ver');
   const defaultMessage = 'Los datos se han guardado. Revisa la informacion antes de finalizar.';
   const message = options.message || defaultMessage;
 
@@ -228,31 +240,138 @@ async function hasPersistedStep4Data(entrevistaId) {
   return Boolean(step4);
 }
 
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    if (value == null) continue;
+
+    const normalized = String(value).trim();
+    if (normalized) {
+      return normalized;
+    }
+  }
+
+  return '';
+}
+
+function joinNonEmpty(values, separator = ' ') {
+  return values
+    .map((value) => (value == null ? '' : String(value).trim()))
+    .filter(Boolean)
+    .join(separator);
+}
+
+function normalizeTextForComparison(value) {
+  return firstNonEmpty(value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function requireNonEmptyValue(value, fieldLabel) {
+  const normalized = firstNonEmpty(value);
+
+  if (!normalized) {
+    throw new Error(`${fieldLabel} es obligatoria.`);
+  }
+
+  return normalized;
+}
+
+function parseRequiredPositiveInteger(value, fieldLabel) {
+  const normalized = requireNonEmptyValue(value, fieldLabel);
+  const parsed = Number(normalized);
+
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${fieldLabel} debe ser un numero entero valido.`);
+  }
+
+  return parsed;
+}
+
+function isYesValue(value) {
+  const normalized = normalizeTextForComparison(value);
+  return normalized === 'si' || normalized === 'true' || normalized === '1';
+}
+
+async function resolverCatalogoFlexible(model, rawValue, options = {}) {
+  const { entityName = 'Catalogo', fields = ['codigo', 'nombre'] } = options;
+  const normalizedValue = firstNonEmpty(rawValue);
+
+  if (!normalizedValue) {
+    return null;
+  }
+
+  const directClauses = fields.map((field) => ({
+    [field]: {
+      equals: normalizedValue,
+      mode: 'insensitive',
+    },
+  }));
+
+  let row = await model.findFirst({
+    where: {
+      OR: directClauses,
+    },
+  });
+
+  if (row) {
+    return row;
+  }
+
+  const searchKey = normalizeTextForComparison(normalizedValue);
+  const candidates = await model.findMany();
+
+  row = candidates.find((candidate) => (
+    fields.some((field) => normalizeTextForComparison(candidate?.[field]) === searchKey)
+  ));
+
+  if (!row) {
+    throw new Error(`${entityName} no encontrado: ${rawValue}`);
+  }
+
+  return row;
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // FUNCIONES AUXILIARES (RESOLVERS) - Aseguran que retornen INT o NULL
 // ══════════════════════════════════════════════════════════════════════════════
 async function resolverSexoId(codigo) {
-  const row = await prisma.cat_sexo.findFirst({ where: { codigo } });
+  const row = await resolverCatalogoFlexible(prisma.cat_sexo, codigo, {
+    entityName: 'Sexo',
+    fields: ['codigo', 'nombre'],
+  });
   if (!row) throw new Error(`Sexo no encontrado: ${codigo}`);
   return row.id;
 }
 
 async function resolverEstadoCivilId(nombre) {
-  const row = await prisma.cat_estado_civil.findFirst({ where: { nombre } });
+  const row = await resolverCatalogoFlexible(prisma.cat_estado_civil, nombre, {
+    entityName: 'Estado civil',
+    fields: ['nombre', 'codigo'],
+  });
   if (!row) throw new Error(`Estado civil no encontrado: ${nombre}`);
   return row.id;
 }
 
 async function resolverVinculacionId(codigo) {
   if (!codigo) return null;
-  const row = await prisma.cat_vinculacion_institucional.findFirst({ where: { codigo } });
+  const row = await resolverCatalogoFlexible(prisma.cat_vinculacion_institucional, codigo, {
+    entityName: 'Vinculacion',
+    fields: ['codigo', 'nombre'],
+  });
   if (!row) throw new Error(`Vinculación no encontrada: ${codigo}`);
   return row.id;
 }
 
 async function resolverEntrevistadorId(nombre) {
   if (!nombre) return null;
-  const row = await prisma.cat_entrevistador.findFirst({ where: { nombre } });
+  const row = await resolverCatalogoFlexible(prisma.cat_entrevistador, nombre, {
+    entityName: 'Entrevistador',
+    fields: ['nombre', 'codigo'],
+  });
   if (!row) throw new Error(`Entrevistador no encontrado: ${nombre}`);
   return row.id;
 }
@@ -326,42 +445,60 @@ async function resolverEntrevistadorIdDesdeUsuario(user) {
 
 async function resolverParentescoId(codigo) {
   if (!codigo) return null;
-  const row = await prisma.cat_parentesco.findFirst({ where: { codigo } });
+  const row = await resolverCatalogoFlexible(prisma.cat_parentesco, codigo, {
+    entityName: 'Parentesco',
+    fields: ['codigo', 'nombre'],
+  });
   if (!row) throw new Error(`Parentesco no encontrado: ${codigo}`);
   return row.id;
 }
 
 async function resolverNivelAcademicoId(codigo) {
   if (!codigo) return null;
-  const row = await prisma.cat_nivel_academico.findFirst({ where: { codigo } });
+  const row = await resolverCatalogoFlexible(prisma.cat_nivel_academico, codigo, {
+    entityName: 'Nivel academico',
+    fields: ['codigo', 'nombre'],
+  });
   if (!row) throw new Error(`Nivel académico no encontrado: ${codigo}`);
   return row.id;
 }
 
 async function resolverEstadoEstudioId(codigo) {
   if (!codigo) return null;
-  const row = await prisma.cat_estado_estudio.findFirst({ where: { codigo } });
+  const row = await resolverCatalogoFlexible(prisma.cat_estado_estudio, codigo, {
+    entityName: 'Estado de estudio',
+    fields: ['codigo', 'nombre'],
+  });
   if (!row) throw new Error(`Estado de estudio no encontrado: ${codigo}`);
   return row.id;
 }
 
 async function resolverTallerId(codigo) {
   if (!codigo) return null;
-  const row = await prisma.cat_taller.findFirst({ where: { codigo } });
+  const row = await resolverCatalogoFlexible(prisma.cat_taller, codigo, {
+    entityName: 'Taller',
+    fields: ['codigo', 'nombre'],
+  });
   if (!row) throw new Error(`Taller no encontrado: ${codigo}`);
   return row.id;
 }
 
 async function resolverPaisId(nombre) {
   if (!nombre || nombre === 'Otro') return null;
-  const row = await prisma.cat_pais.findFirst({ where: { nombre } });
+  const row = await resolverCatalogoFlexible(prisma.cat_pais, nombre, {
+    entityName: 'Pais',
+    fields: ['nombre'],
+  });
   if (!row) throw new Error(`País no encontrado: ${nombre}`);
   return row.id;
 }
 
 async function resolverDuenoTelefonoId(nombre) {
   if (!nombre) return null;
-  const row = await prisma.cat_dueno_telefono.findFirst({ where: { nombre } });
+  const row = await resolverCatalogoFlexible(prisma.cat_dueno_telefono, nombre, {
+    entityName: 'Dueno del telefono',
+    fields: ['nombre', 'codigo'],
+  });
   return row ? row.id : null;
 }
 
@@ -446,6 +583,82 @@ function buildBooleanAliases(value, yesKey) {
   };
 }
 
+function buildEmptyStep4Data() {
+  return {
+    condicion_salud: '',
+    condicion_salud_label: '',
+    condicion_salud_bool: null,
+    condicion_salud_detalle: '',
+    medicamento: '',
+    medicamento_detalle: '',
+    supervisor_extraescolar: '',
+    supervisor_otro_especifico: '',
+    padres_fuera: '',
+    padres_fuera_label: '',
+    padres_fuera_bool: null,
+    padres_fuera_detalle: '',
+    observaciones_padres_fuera: '',
+    tipo_casa: '',
+    tipo_casa_otro: '',
+    estado_padres: '',
+    convive_padres: '',
+    figuras_familiares: '',
+    hermanos_exalumnos_si_no: '',
+    hermanos_exalumnos_si_no_label: '',
+    hermanos_exalumnos_si_no_bool: null,
+    valoracion_familia: '',
+    pais_madre: '',
+    pais_madre_otro: '',
+    pais_padre: '',
+    pais_padre_otro: '',
+    observaciones_internas: '',
+    hermanos: [],
+  };
+}
+
+function clearStep4InResponse(response) {
+  if (!response || typeof response !== 'object') {
+    return response;
+  }
+
+  const emptyStep4 = buildEmptyStep4Data();
+  const sourceStep4 = response.step4 || response.pagina4 || response.paso4 || response.page4 || {};
+  const clearedStep4 = {
+    ...sourceStep4,
+    ...emptyStep4,
+    values: emptyStep4,
+    formData: emptyStep4,
+    extra: emptyStep4,
+    respuestaExtra: emptyStep4,
+    hermanos: [],
+    entrevista_hermano_exalumno: [],
+  };
+
+  return {
+    ...response,
+    ...emptyStep4,
+    hermanos: [],
+    entrevista_hermano_exalumno: [],
+    entrevista_respuesta_extra: emptyStep4,
+    formData: {
+      ...(response.formData || {}),
+      ...emptyStep4,
+      hermanos: [],
+    },
+    step4: clearedStep4,
+    pagina4: clearedStep4,
+    paso4: clearedStep4,
+    page4: clearedStep4,
+    step4Data: emptyStep4,
+    pagina4Data: emptyStep4,
+    paso4Data: emptyStep4,
+    page4Data: emptyStep4,
+    reset_form: true,
+    clear_form: true,
+    should_reset_form: true,
+  };
+}
+
 function extractTutorData(referentes, rol) {
   return referentes.find((item) => item.rol === rol) || null;
 }
@@ -473,16 +686,43 @@ function mapEntrevistaToFormData(data) {
   const tutor = extractTutorData(referentes, 'tutor');
   const principal = data.entrevista_respuesta_principal || {};
   const extra = data.entrevista_respuesta_extra || {};
+  const nombreEstudiante = joinNonEmpty([
+    data.estudiante?.nombres,
+    data.estudiante?.apellidos,
+  ]);
+  const sexoCodigo = data.estudiante?.cat_sexo?.codigo || '';
+  const sexoNombre = data.estudiante?.cat_sexo?.nombre || '';
+  const vinculacionCodigo = data.cat_vinculacion_institucional?.codigo || '';
+  const vinculacionNombre = data.cat_vinculacion_institucional?.nombre || '';
+  const nivelMadreCodigo = madre?.cat_nivel_academico?.codigo || '';
+  const nivelMadreNombre = madre?.cat_nivel_academico?.nombre || '';
+  const estadoMadreCodigo = madre?.cat_estado_estudio?.codigo || '';
+  const estadoMadreNombre = madre?.cat_estado_estudio?.nombre || '';
+  const nivelPadreCodigo = padre?.cat_nivel_academico?.codigo || '';
+  const nivelPadreNombre = padre?.cat_nivel_academico?.nombre || '';
+  const estadoPadreCodigo = padre?.cat_estado_estudio?.codigo || '';
+  const estadoPadreNombre = padre?.cat_estado_estudio?.nombre || '';
+  const nivelTutorCodigo = tutor?.cat_nivel_academico?.codigo || '';
+  const nivelTutorNombre = tutor?.cat_nivel_academico?.nombre || '';
+  const estadoTutorCodigo = tutor?.cat_estado_estudio?.codigo || '';
+  const estadoTutorNombre = tutor?.cat_estado_estudio?.nombre || '';
+  const otraInstitucionDetalle = principal.dificultades_otra_institucion || '';
 
   const entrevistados = (data.entrevista_participante || []).map((item) => ({
     nombre: item.nombre || '',
     parentesco: item.cat_parentesco?.codigo || '',
+    parentesco_codigo: item.cat_parentesco?.codigo || '',
+    parentesco_label: item.cat_parentesco?.nombre || item.cat_parentesco?.codigo || '',
+    parentesco_nombre: item.cat_parentesco?.nombre || '',
     parentesco_otro: item.parentesco_otro || '',
   }));
+  const entrevistadosTexto = joinNonEmpty(entrevistados.map((item) => item.nombre), ' / ');
 
   const telefonos = (data.entrevista_telefono || []).map((item) => ({
     numero: item.numero || '',
     dueno: item.cat_dueno_telefono?.nombre || '',
+    dueno_codigo: item.cat_dueno_telefono?.codigo || '',
+    dueno_label: item.cat_dueno_telefono?.nombre || item.cat_dueno_telefono?.codigo || '',
   }));
 
   const hermanos = (data.entrevista_hermano_exalumno || []).map((item) => {
@@ -491,6 +731,9 @@ function mapEntrevistaToFormData(data) {
     return {
       nombre: item.nombre || '',
       taller: item.cat_taller?.codigo || '',
+      taller_codigo: item.cat_taller?.codigo || '',
+      taller_label: item.cat_taller?.nombre || item.cat_taller?.codigo || '',
+      taller_nombre: item.cat_taller?.nombre || '',
       anio: item.anio_graduacion == null ? '' : String(item.anio_graduacion),
       tipo: parentesco.tipo,
       otro_especifico: parentesco.otro_especifico,
@@ -505,19 +748,48 @@ function mapEntrevistaToFormData(data) {
     seccion: data.seccion || '',
     nombres: data.estudiante?.nombres || '',
     apellidos: data.estudiante?.apellidos || '',
-    sexo: data.estudiante?.cat_sexo?.codigo || '',
+    nombre_estudiante: nombreEstudiante,
+    estudiante_nombre_completo: nombreEstudiante,
+    nombre_completo_estudiante: nombreEstudiante,
+    entrevistado: entrevistadosTexto || nombreEstudiante,
+    entrevistados_texto: entrevistadosTexto || nombreEstudiante,
+    sexo: sexoCodigo,
+    sexo_codigo: sexoCodigo,
+    sexo_label: sexoNombre || sexoCodigo,
+    sexo_nombre: sexoNombre,
     edad: data.estudiante?.edad == null ? '' : String(data.estudiante.edad),
-    vinculacion: data.cat_vinculacion_institucional?.codigo || '',
+    vinculacion: vinculacionCodigo,
+    vinculacion_codigo: vinculacionCodigo,
+    vinculacion_label: vinculacionNombre || vinculacionCodigo,
+    vinculacion_nombre: vinculacionNombre,
     especificar_vinculacion: data.especificar_vinculacion || '',
     entrevistados,
-    nivel_madre: madre?.cat_nivel_academico?.codigo || '',
-    duracion_madre: madre?.cat_estado_estudio?.codigo || '',
+    nivel_madre: nivelMadreCodigo,
+    nivel_madre_codigo: nivelMadreCodigo,
+    nivel_madre_label: nivelMadreNombre || nivelMadreCodigo,
+    nivel_madre_nombre: nivelMadreNombre,
+    duracion_madre: estadoMadreCodigo,
+    duracion_madre_codigo: estadoMadreCodigo,
+    duracion_madre_label: estadoMadreNombre || estadoMadreCodigo,
+    duracion_madre_nombre: estadoMadreNombre,
     tipo_madre: madre?.tipo_especifico || '',
-    nivel_padre: padre?.cat_nivel_academico?.codigo || '',
-    duracion_padre: padre?.cat_estado_estudio?.codigo || '',
+    nivel_padre: nivelPadreCodigo,
+    nivel_padre_codigo: nivelPadreCodigo,
+    nivel_padre_label: nivelPadreNombre || nivelPadreCodigo,
+    nivel_padre_nombre: nivelPadreNombre,
+    duracion_padre: estadoPadreCodigo,
+    duracion_padre_codigo: estadoPadreCodigo,
+    duracion_padre_label: estadoPadreNombre || estadoPadreCodigo,
+    duracion_padre_nombre: estadoPadreNombre,
     tipo_padre: padre?.tipo_especifico || '',
-    nivel_tutor: tutor?.cat_nivel_academico?.codigo || '',
-    duracion_tutor: tutor?.cat_estado_estudio?.codigo || '',
+    nivel_tutor: nivelTutorCodigo,
+    nivel_tutor_codigo: nivelTutorCodigo,
+    nivel_tutor_label: nivelTutorNombre || nivelTutorCodigo,
+    nivel_tutor_nombre: nivelTutorNombre,
+    duracion_tutor: estadoTutorCodigo,
+    duracion_tutor_codigo: estadoTutorCodigo,
+    duracion_tutor_label: estadoTutorNombre || estadoTutorCodigo,
+    duracion_tutor_nombre: estadoTutorNombre,
     tipo_tutor: tutor?.tipo_especifico || '',
   };
 
@@ -543,8 +815,16 @@ function mapEntrevistaToFormData(data) {
     motivos_institucion: principal.motivos_institucion || '',
     ...buildBooleanAliases(principal.otra_institucion, 'otra_institucion'),
     otra_institucion_label: booleanToSiNo(principal.otra_institucion),
-    dificultades: principal.dificultades_otra_institucion || '',
-    dificultades_otra_institucion: principal.dificultades_otra_institucion || '',
+    otra_institucion_salesiana: booleanToSiNo(principal.otra_institucion),
+    otra_institucion_salesiana_label: booleanToSiNo(principal.otra_institucion),
+    otra_institucion_salesiana_bool: principal.otra_institucion == null ? null : Boolean(principal.otra_institucion),
+    dificultades: otraInstitucionDetalle,
+    dificultades_otra_institucion: otraInstitucionDetalle,
+    institucion_salesiana: otraInstitucionDetalle,
+    institucion_salesiana_especificar: otraInstitucionDetalle,
+    institucion_salesiana_detalle: otraInstitucionDetalle,
+    pregunta_12_texto: '¿El estudiante viene de otra institucion salesiana?',
+    pregunta_12_detalle_texto: 'Especificar institucion salesiana',
     estudiante_descr: principal.descripcion_estudiante || '',
     descripcion_estudiante: principal.descripcion_estudiante || '',
     repetido_curso: repitencia ? 'Si' : 'No',
@@ -571,6 +851,7 @@ function mapEntrevistaToFormData(data) {
   const paisPadre = extra.pais_padre_otro ? 'Otro' : paisPadreNombre;
 
   const step4 = {
+    ...buildEmptyStep4Data(),
     ...buildBooleanAliases(extra.condicion_salud, 'condicion_salud'),
     condicion_salud_label: booleanToSiNo(extra.condicion_salud),
     condicion_salud_detalle: extra.condicion_salud_detalle || '',
@@ -890,8 +1171,8 @@ function buildEditResponsePayload(entrevista, mappedData, editableRelations, mod
     pagina2Data: pagina2,
     step3Data: pagina3,
     pagina3Data: pagina3,
-    step4Data: pagina4,
-    pagina4Data: pagina4,
+    step4Data: mappedData.step4,
+    pagina4Data: mappedData.step4,
     paso1: pagina1,
     paso1Data: pagina1,
     paso2: pagina2,
@@ -899,7 +1180,7 @@ function buildEditResponsePayload(entrevista, mappedData, editableRelations, mod
     paso3: pagina3,
     paso3Data: pagina3,
     paso4: pagina4,
-    paso4Data: pagina4,
+    paso4Data: mappedData.step4,
     page1: pagina1,
     page1Data: pagina1,
     page2: pagina2,
@@ -907,7 +1188,7 @@ function buildEditResponsePayload(entrevista, mappedData, editableRelations, mod
     page3: pagina3,
     page3Data: pagina3,
     page4: pagina4,
-    page4Data: pagina4,
+    page4Data: mappedData.step4,
     pagina1,
     pagina2,
     pagina3,
@@ -1042,7 +1323,7 @@ function buildReadResponsePayload(entrevista, mappedData, editableRelations, mod
     step1Data: pagina1,
     step2Data: pagina2,
     step3Data: pagina3,
-    step4Data: pagina4,
+    step4Data: mappedData.step4,
     paso1: pagina1,
     paso2: pagina2,
     paso3: pagina3,
@@ -1050,7 +1331,7 @@ function buildReadResponsePayload(entrevista, mappedData, editableRelations, mod
     paso1Data: pagina1,
     paso2Data: pagina2,
     paso3Data: pagina3,
-    paso4Data: pagina4,
+    paso4Data: mappedData.step4,
     pagina1: pagina1,
     pagina2: pagina2,
     pagina3: pagina3,
@@ -1062,7 +1343,7 @@ function buildReadResponsePayload(entrevista, mappedData, editableRelations, mod
     page1Data: pagina1,
     page2Data: pagina2,
     page3Data: pagina3,
-    page4Data: pagina4,
+    page4Data: mappedData.step4,
   };
 }
 
@@ -1073,9 +1354,15 @@ function buildReadResponsePayload(entrevista, mappedData, editableRelations, mod
 // ══════════════════════════════════════════════════════════════════════════════
 exports.guardarStep1 = async (data, userId = null) => {
   const normalizedUserId = userId == null ? null : BigInt(userId);
+  const vinculacion = firstNonEmpty(
+    data.vinculacion,
+    data.vinculacion_codigo,
+    data.vinculacion_nombre
+  );
+  const edad = parseRequiredPositiveInteger(data.edad, 'La edad del estudiante');
   const [sexoId, vinculacionId] = await Promise.all([
     resolverSexoId(data.sexo),
-    resolverVinculacionId(data.vinculacion),
+    resolverVinculacionId(vinculacion),
   ]);
 
   const estudiante = await prisma.estudiante.create({
@@ -1083,7 +1370,7 @@ exports.guardarStep1 = async (data, userId = null) => {
       nombres: data.nombres,
       apellidos: data.apellidos,
       sexo_id: sexoId,
-      edad: Number(data.edad),
+      edad,
     },
   });
 
@@ -1116,8 +1403,8 @@ exports.guardarStep1 = async (data, userId = null) => {
       formulario: data.formulario || null,
       seccion: data.seccion || null,
       estado_civil_id: 1,
-      vinculacion_id: vinculacionId ?? 1,
-      especificar_vinculacion: data.especificar_vinculacion || '',
+      vinculacion_id: vinculacionId,
+      especificar_vinculacion: vinculacion ? (data.especificar_vinculacion || '') : '',
 
       entrevista_participante: {
         create: (data.entrevistados || []).map((e, i) => ({
@@ -1152,16 +1439,22 @@ exports.guardarStep1 = async (data, userId = null) => {
     },
   });
 
-  return { estudiante, entrevista };
+  return await exports.getById(entrevista.id, 'editar');
 };
 
 exports.actualizarStep1 = async (entrevistaId, data, userId = null) => {
   const normalizedUserId = userId == null ? null : BigInt(userId);
   const entrevistaExistente = await assertEntrevistaEditable(entrevistaId);
+  const vinculacion = firstNonEmpty(
+    data.vinculacion,
+    data.vinculacion_codigo,
+    data.vinculacion_nombre
+  );
+  const edad = parseRequiredPositiveInteger(data.edad, 'La edad del estudiante');
 
   const [sexoId, vinculacionId] = await Promise.all([
     resolverSexoId(data.sexo),
-    resolverVinculacionId(data.vinculacion),
+    resolverVinculacionId(vinculacion),
   ]);
 
   const [
@@ -1189,7 +1482,7 @@ exports.actualizarStep1 = async (entrevistaId, data, userId = null) => {
         nombres: data.nombres,
         apellidos: data.apellidos,
         sexo_id: sexoId,
-        edad: Number(data.edad),
+        edad,
         updated_by: normalizedUserId,
       },
     });
@@ -1200,8 +1493,8 @@ exports.actualizarStep1 = async (entrevistaId, data, userId = null) => {
         fecha_entrevista: parseDateOnly(data.fecha),
         formulario: data.formulario || null,
         seccion: data.seccion || null,
-        vinculacion_id: vinculacionId ?? entrevistaExistente.vinculacion_id,
-        especificar_vinculacion: data.especificar_vinculacion || '',
+        vinculacion_id: vinculacionId,
+        especificar_vinculacion: vinculacion ? (data.especificar_vinculacion || '') : '',
         updated_by: normalizedUserId,
       },
     });
@@ -1299,11 +1592,13 @@ exports.guardarStep2 = async (entrevistaId, data, userId = null) => {
     agresiones: agresionOcurr ? (data.agresiones || null) : null,
   };
 
-  return await prisma.entrevista_respuesta_principal.upsert({
+  await prisma.entrevista_respuesta_principal.upsert({
     where: { entrevista_id: entrevistaId },
     create: { entrevista_id: entrevistaId, ...payload },
     update: payload,
   });
+
+  return await exports.getById(entrevistaId, 'editar');
 };
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1315,6 +1610,21 @@ exports.guardarStep3 = async (entrevistaId, data, userId = null, user = null) =>
   const normalizedUserId = userId == null ? null : BigInt(userId);
   const telefonos = data.telefonos || [];
   const duenosIds = await Promise.all(telefonos.map(t => resolverDuenoTelefonoId(t.dueno)));
+  const otraInstitucionValue = firstNonEmpty(
+    data.otra_institucion,
+    data.otra_institucion_salesiana
+  );
+  const otraInstitucionDetalle = firstNonEmpty(
+    data.institucion_salesiana_especificar,
+    data.institucion_salesiana_detalle,
+    data.institucion_salesiana,
+    data.dificultades,
+    data.dificultades_otra_institucion
+  );
+  const motivosInstitucion = firstNonEmpty(data.motivos, data.motivos_institucion);
+  const descripcionEstudiante = firstNonEmpty(data.estudiante_descr, data.descripcion_estudiante);
+  const repitenciaDetalle = firstNonEmpty(data.repetido, data.repitencia_sobreedad);
+  const motivacionEstudiante = firstNonEmpty(data.motivacion, data.motivacion_estudiante);
 
   await prisma.entrevista.update({
     where: { id: entrevistaId },
@@ -1328,20 +1638,20 @@ exports.guardarStep3 = async (entrevistaId, data, userId = null, user = null) =>
     },
   });
 
-  const otraInst = data.otra_institucion === 'Si';
-  const repitio = data.repetido_curso === 'Si';
-  const alfab = data.alfabetizacion === 'Si';
+  const otraInst = isYesValue(otraInstitucionValue);
+  const repitio = isYesValue(data.repetido_curso);
+  const alfab = isYesValue(data.alfabetizacion);
 
   const payload = {
     convivencia: data.convivencia || '',
-    motivos_institucion: data.motivos || '',
+    motivos_institucion: motivosInstitucion || '',
     otra_institucion: otraInst,
-    dificultades_otra_institucion: otraInst ? (data.dificultades || null) : null,
-    descripcion_estudiante: data.estudiante_descr || '',
-    repitencia_sobreedad: repitio ? (data.repetido || '') : '',
+    dificultades_otra_institucion: otraInst ? (otraInstitucionDetalle || null) : null,
+    descripcion_estudiante: descripcionEstudiante || '',
+    repitencia_sobreedad: repitio ? (repitenciaDetalle || '') : '',
     alfabetizacion: alfab,
     alfabetizacion_detalle: alfab ? (data.alfabetizacion_detalle || '') : '',
-    motivacion_estudiante: data.motivacion || '',
+    motivacion_estudiante: motivacionEstudiante || '',
   };
 
   await prisma.entrevista_respuesta_principal.upsert({
@@ -1364,7 +1674,7 @@ exports.guardarStep3 = async (entrevistaId, data, userId = null, user = null) =>
     });
   }
 
-  return { ok: true };
+  return await exports.getById(entrevistaId, 'editar');
 };
 
 exports.finalizarEntrevista = async (entrevistaId, userId = null) => {
@@ -1374,7 +1684,7 @@ exports.finalizarEntrevista = async (entrevistaId, userId = null) => {
 
   if (estadoActual === ESTADOS_FORMULARIO.FINALIZADO) {
     return {
-      ...(await exports.getById(entrevistaId, 'ver')),
+      ...clearStep4InResponse(await exports.getById(entrevistaId, 'ver')),
       ok: true,
       finalized: true,
       finalizada: true,
@@ -1412,7 +1722,7 @@ exports.finalizarEntrevista = async (entrevistaId, userId = null) => {
   });
 
   return {
-    ...(await exports.getById(entrevistaId, 'ver')),
+    ...clearStep4InResponse(await exports.getById(entrevistaId, 'ver')),
     ok: true,
     finalized: true,
     finalizada: true,
@@ -1604,8 +1914,9 @@ exports.buscarPorNombre = async (query, userId, rol) => {
 // GET POR ID
 // ══════════════════════════════════════════════════════════════════════════════
 exports.getById = async (id, requestedMode = 'ver') => {
+  const normalizedId = assertEntrevistaIdValido(id);
   const entrevista = await prisma.entrevista.findUnique({
-    where: { id },
+    where: { id: normalizedId },
     include: {
       estudiante: {
         include: {
@@ -1650,7 +1961,7 @@ exports.getById = async (id, requestedMode = 'ver') => {
 
   const estado = normalizarEstadoFormulario(entrevista.estado_formulario);
   const effectiveRequestedMode = requestedMode === 'auto'
-    ? (estado === ESTADOS_FORMULARIO.FINALIZADO ? 'ver' : 'editar')
+    ? (estado === ESTADOS_FORMULARIO.EN_PROCESO ? 'editar' : 'ver')
     : requestedMode;
   const mappedData = mapEntrevistaToFormData(entrevista);
   const modeState = buildModeState(entrevista, effectiveRequestedMode);
@@ -1721,7 +2032,7 @@ exports.getEditableById = async (id) => {
   const estado = normalizarEstadoFormulario(entrevista.estado_formulario);
 
   if (estado === ESTADOS_FORMULARIO.FINALIZADO) {
-    return await exports.getById(id, 'ver');
+    return clearStep4InResponse(await exports.getById(id, 'ver'));
   }
 
   return await exports.getById(id, 'editar');

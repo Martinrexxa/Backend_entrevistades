@@ -71,7 +71,7 @@ model entrevista {
   fecha_entrevista                     DateTime                               @db.Date
   estado_civil_id                      Int                                    @db.SmallInt
   estado_formulario                    String                                 @default("EN_PROCESO")
-  vinculacion_id                       Int                                    @db.SmallInt
+  vinculacion_id                       Int?                                   @db.SmallInt
   especificar_vinculacion              String?                                @default("")
   entrevistador_id                     Int?                                   @db.SmallInt
   telefono                             String?
@@ -89,7 +89,7 @@ model entrevista {
   cat_estado_civil                     cat_estado_civil                       @relation(fields: [estado_civil_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   estudiante                           estudiante                             @relation(fields: [estudiante_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   users_entrevista_updated_byTousers   users?                                 @relation("entrevista_updated_byTousers", fields: [updated_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  cat_vinculacion_institucional        cat_vinculacion_institucional          @relation(fields: [vinculacion_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  cat_vinculacion_institucional        cat_vinculacion_institucional?         @relation(fields: [vinculacion_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   entrevista_hermano_exalumno          entrevista_hermano_exalumno[]
   entrevista_nivel_academico_referente entrevista_nivel_academico_referente[]
   entrevista_participante              entrevista_participante[]
